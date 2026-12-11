@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 import {
   argumentsText,
   buildInstructions,
+  buildProtocolReminder,
   buildToolsUpdate,
   describeTool,
   formatResults,
+  hasSuspectedCallJson,
   looksLikeCall,
   MARK,
   parseCalls,
@@ -443,5 +445,20 @@ describe("arguments on the card", () => {
 
   it("shows control characters, a backspace above all, by their code", () => {
     assert.equal(argumentsText({ command: "a\bb\fc\rd\u0000e\u007ff\tg" }), "command: a\\u{8}b\\u{C}c\\u{D}d\\u{0}e\\u{7F}f\tg");
+  });
+});
+
+describe("suspected bare JSON call reminder", () => {
+  it("detects a parseable non-empty JSON object without mcp_call", () => {
+    assert.equal(hasSuspectedCallJson(['{"tool": "run_command", "args": {"command": "cargo test"}}']), true);
+    assert.equal(hasSuspectedCallJson(['{"mcp_call": {"tool": "run_command", "arguments": {}}}']), false);
+    assert.equal(hasSuspectedCallJson(['{}', 'not json', '[1, 2, 3]']), false);
+  });
+
+  it("includes both the short break-loop phrase and full instructions", () => {
+    const msg = buildProtocolReminder([readFile]);
+    assert.match(msg, /Not an MCP call\./);
+    assert.match(msg, /\[MCP Bridge · tool instructions/);
+    assert.match(msg, /read_file/);
   });
 });

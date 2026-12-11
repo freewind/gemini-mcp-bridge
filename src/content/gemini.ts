@@ -348,7 +348,7 @@ export class GeminiPage implements Page {
     this.expecting = null;
     this.prog = null;
     dbg("reply finished", id);
-    return { items: () => this.itemsOf(reply, id), present: () => replyIds().has(id), given };
+    return { items: () => this.itemsOf(reply, id), blocks: () => codeBlocks(reply).map((b) => b.text), present: () => replyIds().has(id), given };
   }
 
   otherConversation(): void {

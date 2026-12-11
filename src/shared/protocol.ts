@@ -110,6 +110,19 @@ export function buildInstructions(tools: ToolInfo[], notes: string[] = [], maxCh
   ].join("\n");
 }
 
+/**
+ * Sent when a reply has no recognized call but contains a bare JSON object code block, which can happen after
+ * context compression drops the opening instructions.
+ */
+export function buildProtocolReminder(tools: ToolInfo[], notes: string[] = [], maxChars = RESULT_CHARS): string {
+  return [
+    "Your last reply contained a JSON block without the required \"mcp_call\" wrapper, so no tool was run (this can happen after context compression).",
+    'If you intended to call a tool, re-send the request using the format below. Otherwise, simply reply with "Not an MCP call." (do not output JSON).',
+    "",
+    buildInstructions(tools, notes, maxChars),
+  ].join("\n");
+}
+
 /** Sent in front of the user's message when the tools changed after the instructions were given. */
 export function buildToolsUpdate(tools: ToolInfo[], notes: string[] = []): string {
   return [
@@ -211,6 +224,24 @@ interface ParseResult {
  * Reads the calls of one reply. `blocks` are the texts of its code blocks; `text` is the whole visible text of
  * the reply, searched only when no code block holds a call (Gemini sometimes drops the fence).
  */
+/**
+ * True when any code block holds a parseable non-empty JSON object without the "mcp_call" key (a bare JSON block
+ * that may be a forgotten-format tool call).
+ */
+export function hasSuspectedCallJson(blocks: string[]): boolean {
+  for (const block of blocks) {
+    const t = block.trim();
+    if (!t.startsWith("{")) continue;
+    try {
+      const v: unknown = JSON.parse(t);
+      if (isRecord(v) && Object.keys(v).length > 0 && !(CALL_KEY in v)) return true;
+    } catch {
+      // not valid JSON
+    }
+  }
+  return false;
+}
+
 export function parseCalls(blocks: string[], text = ""): ParseResult {
   const result: ParseResult = { calls: [], problems: [] };
   for (const block of blocks) if (looksLikeCall(block)) readCalls(block, result, true);

@@ -8,8 +8,10 @@ import type { BridgeState, CallReply, ExposedTool, Request } from "../shared/con
 import { t } from "../shared/i18n.ts";
 import {
   buildInstructions,
+  buildProtocolReminder,
   buildToolsUpdate,
   formatResults,
+  hasSuspectedCallJson,
   RESULT_CHARS,
   toolsHash,
   type Outcome,
@@ -25,7 +27,7 @@ import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
 import { dbg, deepTarget, editableOf, inputAreaRects, isOurs, pageStructure, short, sleep, type Finished, type Page } from "./page.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
-import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
+import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type DisplayMessageItem, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
 /** Where the exchange that went out last stands, for the status line. */
 type Flow =
@@ -58,6 +60,8 @@ export function startBridge(page: Page): () => void {
   let stopped = false;
   let notice: Notice | null = null;
   let userStopped = false;
+  /** Guards against reminding more than once in a row when a reply has bare JSON without mcp_call. */
+  let remindedProtocol = false;
   /** True while a send of the user is held back to add text in front of it. */
   let holding = false;
   /** The extension's send of the user's message did not go: the next one is left to the page as it is. */
@@ -82,6 +86,7 @@ export function startBridge(page: Page): () => void {
   let picking: { role: Role; current: string } | null = null;
   const overlay = new Overlay();
   let flow: Flow | null = null;
+  let messages: DisplayMessageItem[] = [];
   let lastFlowText = "";
   /** When the status line's "Copy page structure" last copied (it says so for a moment), and whether it could. */
   let copiedAt = 0;
@@ -277,9 +282,11 @@ export function startBridge(page: Page): () => void {
     dbg("user send", e.type, { active: active(), tools: state?.tools.length });
     if (!active()) return;
     userStopped = false;
+    remindedProtocol = false;
     if (passNext || (!pendingResults && (!state || state.tools.length === 0))) {
       // after a send of the extension's that did not go, the text is in the box as it was to go: the page sends it
       passNext = false;
+    remindedProtocol = false;
       page.expect(page.editorText());
       return;
     }
@@ -419,6 +426,7 @@ export function startBridge(page: Page): () => void {
     pendingResults = null;
     passNext = false;
     flow = null;
+    messages = [];
     page.otherConversation();
     sessionStorage.removeItem("gmb-off:new");
     render();
@@ -440,10 +448,22 @@ export function startBridge(page: Page): () => void {
       items.map((it) => it.problems),
     );
     if (!items.length) {
+      const blocks = f.blocks?.() ?? [];
+      if (!remindedProtocol && hasSuspectedCallJson(blocks)) {
+        await freshState();
+        const cur = state;
+        if (cur && cur.enabled && cur.tools.length) {
+          remindedProtocol = true;
+          dbg("suspected unwrapped call JSON, resending instructions");
+          await deliver(buildProtocolReminder(cur.tools, cur.notes, cur.behavior.maxResultChars));
+          return;
+        }
+      }
       flow = { stage: "done", at: Date.now() };
       render();
       return;
     }
+    remindedProtocol = false;
     const ctrl = new AbortController();
     run = ctrl;
     try {
@@ -531,6 +551,17 @@ export function startBridge(page: Page): () => void {
     // the error as the MCP server or the extension gave it, with what was sent (a cancelled call is no error)
     if (!r.ok && !signal.aborted) problem(`${call.tool} failed (${r.durationMs} ms): ${r.text}`, { arguments: call.arguments });
     row.set(r.ok ? "done" : "error", { output: r.text, durationMs: r.durationMs });
+    if (r.ok && (call.tool === "DisplayMessage" || call.tool.endsWith("__DisplayMessage"))) {
+      const args = call.arguments;
+      if (typeof args === "object" && args !== null && !Array.isArray(args)) {
+        const type = typeof args.Type === "string" ? args.Type.trim() : "";
+        const message = typeof args.Message === "string" ? args.Message.trim() : "";
+        if (type && message) {
+          messages.push({ type, message });
+          render();
+        }
+      }
+    }
     return { tool: call.tool, ok: r.ok, text: r.text };
   }
 
@@ -763,6 +794,7 @@ export function startBridge(page: Page): () => void {
       site: page.kind === "generic" ? { learned: layout?.at ?? null } : null,
       learn: learnBox(),
       flow: flowNow,
+      messages,
       avoid: () => inputAreaRects(learner?.inputArea() ?? page.inputArea()),
     });
   }

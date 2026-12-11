@@ -38,6 +38,18 @@ function editShown(args: unknown): string | undefined {
   return [...(Object.keys(rest).length ? [argumentsText(rest)] : []), ...lines(before, "-"), ...lines(after, "+")].join("\n");
 }
 
+/**
+ * The intent of a run_command call, shown beside the tool name in the card header so the user sees what the
+ * command is for without expanding Arguments.
+ */
+function intentShown(tool: string, args: unknown): string | undefined {
+  if ((tool !== "run_command" && !tool.endsWith("__run_command")) || typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
+  const raw = (args as Record<string, unknown>).intent;
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? visible(trimmed) : undefined;
+}
+
 /** Control characters as \u{...}, as argumentsText shows them. */
 function controls(s: string): string {
   let out = "";
@@ -96,6 +108,7 @@ const CARD_SHEET = sheet(`${BASE_CSS}
 .row + .row { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
 .head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tool { font-weight: 600; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.intent { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
 .state { margin-left: auto; }
 .ask { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .spin { display: inline-block; width: 10px; height: 10px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
@@ -116,7 +129,13 @@ export class Row {
     this.argsText = args === undefined ? "" : argsShown(editShown(args) ?? argumentsText(args));
     this.stateEl = h("span", { class: "state" });
     this.body = h("div");
-    this.el = h("div", { class: "row" }, h("div", { class: "head" }, h("span", {}, "🔧"), h("span", { class: "tool" }, tool), this.stateEl), this.body);
+    const intent = intentShown(tool, args);
+    this.el = h(
+      "div",
+      { class: "row" },
+      h("div", { class: "head" }, h("span", {}, "🔧"), h("span", { class: "tool" }, tool), intent ? h("span", { class: "intent" }, intent) : null, this.stateEl),
+      this.body,
+    );
   }
 
   set(state: RowState, detail: { output?: string; durationMs?: number; note?: string } = {}): void {
@@ -253,6 +272,12 @@ export interface FlowView {
   actions?: { label: string; run: () => void }[];
 }
 
+/** A status message sent by the DisplayMessage tool, shown under the status line on the right. */
+export interface DisplayMessageItem {
+  type: string;
+  message: string;
+}
+
 /** The learning of the page as it goes, or what it learned. */
 export type LearnBox =
   | { kind: "learning"; view: LearnView }
@@ -322,15 +347,23 @@ label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .steps li.now { font-weight: 600; }
 .mark { text-align: center; font-weight: 600; }
 .detail { grid-column: 2; font-size: 11px; color: var(--muted); word-break: break-all; }
-.flow { position: absolute; right: 0; bottom: 44px; width: max-content; max-width: min(320px, calc(100vw - 32px)); padding: 6px 10px;
+.flow-stack { position: absolute; right: 0; bottom: 44px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+:host([data-down]) .flow-stack { bottom: auto; top: 44px; }
+:host([data-left]) .flow-stack { right: auto; left: 0; align-items: flex-start; }
+/* moved away from the page's input box (dodge): the status line and a notice beside the button, or at the top */
+:host([data-float="side"]) .flow-stack, :host([data-float="side"]) .notice { bottom: 0; top: auto; right: calc(100% + 8px); left: auto; }
+:host([data-left][data-float="side"]) .flow-stack, :host([data-left][data-float="side"]) .notice { right: auto; left: calc(100% + 8px); }
+:host([data-float="top"]) .flow-stack, :host([data-float="top"]) .notice { position: fixed; top: 16px; bottom: auto; right: 16px; left: auto; }
+.flow { width: max-content; max-width: min(320px, calc(100vw - 32px)); padding: 6px 10px;
   border-radius: 10px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.2); display: grid; gap: 6px; font-size: 12px; }
 .flow.warn { border-color: var(--warn); }
-:host([data-down]) .flow { bottom: auto; top: 44px; }
-:host([data-left]) .flow { right: auto; left: 0; }
-/* moved away from the page's input box (dodge): the status line and a notice beside the button, or at the top */
-:host([data-float="side"]) .flow, :host([data-float="side"]) .notice { bottom: 0; top: auto; right: calc(100% + 8px); left: auto; }
-:host([data-left][data-float="side"]) .flow, :host([data-left][data-float="side"]) .notice { right: auto; left: calc(100% + 8px); }
-:host([data-float="top"]) .flow, :host([data-float="top"]) .notice { position: fixed; top: 16px; bottom: auto; right: 16px; left: auto; }
+.messages { width: 320px; max-width: calc(100vw - 32px); max-height: calc(100vh - 140px); overflow-y: auto; box-sizing: border-box;
+  padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.2);
+  display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+.msg { max-height: 150px; overflow-y: auto; flex: none; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+  background: rgba(127,127,127,.08); display: flex; flex-direction: column; gap: 2px; }
+.msg-type { font-weight: 600; color: var(--accent); font-size: 11px; line-height: 1.3; }
+.msg-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
 .flow .line { display: flex; align-items: center; gap: 6px; }
 .spin { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
   animation: spin 0.8s linear infinite; flex: none; }
@@ -346,6 +379,7 @@ interface PillView {
   site: { learned: number | null } | null;
   learn: LearnBox | null;
   flow: FlowView | null;
+  messages?: DisplayMessageItem[];
   /** Where the page's input box and send button are: the learning box moves away from them. */
   avoid?: () => DOMRect[];
 }
@@ -360,6 +394,8 @@ export class Pill {
   private readonly handlers: PillHandlers;
   /** The button was dragged: the click that ends the drag does not open the panel. */
   private dragged = false;
+  private msgCount = 0;
+  private msgScrollTop: number | null = null;
 
   constructor(handlers: PillHandlers) {
     this.handlers = handlers;
@@ -433,6 +469,9 @@ export class Pill {
     if (!this.host.isConnected) document.documentElement.append(this.host);
     this.host.toggleAttribute("data-dark", dark);
     const { state, chatOn, notice, site, learn, flow } = view;
+    const messages = view.messages ?? [];
+    const prevMsgs = this.root.querySelector(".messages");
+    if (prevMsgs) this.msgScrollTop = prevMsgs.scrollTop;
     const live = state?.servers.filter((s) => s.status === "ok") ?? [];
     const failed = state?.servers.some((s) => s.status === "error") ?? false;
     let dot = "";
@@ -455,8 +494,17 @@ export class Pill {
     if (learn && !this.open) children.push(this.learnBox(learn));
     else if (notice && !this.open) children.push(this.noticeBox(notice));
     else if (this.open) children.push(this.panel(state, chatOn, site));
-    else if (flow) children.push(this.flowBox(flow));
+    else if (flow || messages.length) children.push(this.flowStack(flow, messages));
     this.root.replaceChildren(...children);
+    const nextMsgs = this.root.querySelector(".messages");
+    if (nextMsgs) {
+      if (messages.length > this.msgCount) nextMsgs.scrollTop = nextMsgs.scrollHeight;
+      else if (this.msgScrollTop !== null) nextMsgs.scrollTop = this.msgScrollTop;
+      this.msgCount = messages.length;
+    } else if (!messages.length) {
+      this.msgCount = 0;
+      this.msgScrollTop = null;
+    }
     if (!this.open) this.dodge(view.avoid);
   }
 
@@ -469,7 +517,7 @@ export class Pill {
     this.host.removeAttribute("data-dock");
     this.host.removeAttribute("data-float");
     const stack = this.root.querySelector(".stack");
-    const box = stack ?? this.root.querySelector(".flow, .notice");
+    const box = stack ?? this.root.querySelector(".flow-stack, .notice");
     const avoid = box && where ? where() : [];
     if (!box || !avoid.length) return;
     // an edge over a frame is not covering it
@@ -498,6 +546,21 @@ export class Pill {
     const b = h("button", primary ? { class: "primary" } : {}, label);
     onTrustedClick(b, run);
     return b;
+  }
+
+  private flowStack(f: FlowView | null, messages: DisplayMessageItem[]): HTMLElement {
+    const stack = h("div", { class: "flow-stack" });
+    if (f) stack.append(this.flowBox(f));
+    if (messages.length) stack.append(this.messagesBox(messages));
+    return stack;
+  }
+
+  private messagesBox(messages: DisplayMessageItem[]): HTMLElement {
+    const box = h("div", { class: "messages", role: "log" });
+    for (const m of messages) {
+      box.append(h("div", { class: "msg" }, h("div", { class: "msg-type" }, visible(m.type)), h("div", { class: "msg-body" }, visible(m.message))));
+    }
+    return box;
   }
 
   private flowBox(f: FlowView): HTMLElement {

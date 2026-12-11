@@ -749,6 +749,7 @@ export class GenericPage implements Page {
         }
         return items;
       },
+      blocks: () => blocks.map((b) => b.text),
       present: () => true,
       given: e.given,
     };

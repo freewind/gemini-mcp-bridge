@@ -16,6 +16,8 @@ export interface Item {
 export interface Finished {
   /** Its calls, block by block, each card made live (no tick turns it into "earlier" again). */
   items(): Item[];
+  /** Texts of the reply's code blocks, used to detect bare JSON when no call was recognized. */
+  blocks?: () => string[];
   /** False once the reply left the page (another conversation was opened): its results go nowhere. */
   present(): boolean;
   /** Hash of the instructions the message carried: they reached the conversation. */
