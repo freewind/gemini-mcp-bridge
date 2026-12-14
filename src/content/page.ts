@@ -18,6 +18,8 @@ export interface Finished {
   items(): Item[];
   /** Texts of the reply's code blocks, used to detect bare JSON when no call was recognized. */
   blocks?: () => string[];
+  /** Plain text of the reply, used to detect exact control phrases like RESEND_TRIGGER. */
+  text?: () => string;
   /** False once the reply left the page (another conversation was opened): its results go nowhere. */
   present(): boolean;
   /** Hash of the instructions the message carried: they reached the conversation. */

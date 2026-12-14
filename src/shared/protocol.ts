@@ -14,6 +14,12 @@ export const MARK = {
 
 export const CALL_KEY = "mcp_call";
 
+/** Exact reply Gemini sends when it lost the MCP tool instructions after context compression. */
+export const RESEND_TRIGGER = "请重发工具提示";
+
+/** Short reminder appended to each outgoing user message so Gemini can request a resend when needed. */
+export const USER_MESSAGE_REMINDER = `[MCP Bridge · 提示: 如无法调用 MCP 工具或已忘记工具说明，请仅回复：${RESEND_TRIGGER}]`;
+
 /** Calls run of one reply: the rest get an error back. The instructions say so, so that the AI splits a longer list. */
 export const MAX_CALLS_PER_REPLY = 10;
 
@@ -118,6 +124,21 @@ export function buildProtocolReminder(tools: ToolInfo[], notes: string[] = [], m
   return [
     "Your last reply contained a JSON block without the required \"mcp_call\" wrapper, so no tool was run (this can happen after context compression).",
     'If you intended to call a tool, re-send the request using the format below. Otherwise, simply reply with "Not an MCP call." (do not output JSON).',
+    "",
+    buildInstructions(tools, notes, maxChars),
+  ].join("\n");
+}
+
+/** True when Gemini's reply asks the bridge to resend the tool instructions. */
+export function isResendRequest(text: string): boolean {
+  const normalized = text.trim().replace(/[。.]$/, "").trim();
+  return normalized === RESEND_TRIGGER;
+}
+
+/** Sent automatically when Gemini replies with RESEND_TRIGGER. */
+export function buildResendInstructions(tools: ToolInfo[], notes: string[] = [], maxChars = RESULT_CHARS): string {
+  return [
+    "工具说明已重发，请继续完成你刚才未完成的任务。",
     "",
     buildInstructions(tools, notes, maxChars),
   ].join("\n");

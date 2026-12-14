@@ -722,7 +722,7 @@ export class GenericPage implements Page {
         this.after = { e, since: now, until: now + LATE_CALL_MS, lookedAt: now };
         this.expecting = null;
         this.prog = null;
-        return { items: () => [], present: () => true, given: e.given };
+        return { items: () => [], text: () => reply?.textContent ?? "", present: () => true, given: e.given };
       }
       // counted from the last sign of the answer (the page changed, or showed that it writes), not from the send
       if (waitedOut(now, e.at, this.latest.since, e.signAt)) {

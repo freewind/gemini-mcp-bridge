@@ -9,10 +9,13 @@ import { t } from "../shared/i18n.ts";
 import {
   buildInstructions,
   buildProtocolReminder,
+  buildResendInstructions,
   buildToolsUpdate,
   formatResults,
   hasSuspectedCallJson,
+  isResendRequest,
   RESULT_CHARS,
+  USER_MESSAGE_REMINDER,
   toolsHash,
   type Outcome,
   type ParsedCall,
@@ -63,6 +66,8 @@ export function startBridge(page: Page): () => void {
   let userStopped = false;
   /** Guards against reminding more than once in a row when a reply has bare JSON without mcp_call. */
   let remindedProtocol = false;
+  /** Guards against auto-resending tool instructions more than once in a row for a resend request. */
+  let resentInstructions = false;
   /** True while a send of the user is held back to add text in front of it. */
   let holding = false;
   /** The extension's send of the user's message did not go: the next one is left to the page as it is. */
@@ -284,10 +289,10 @@ export function startBridge(page: Page): () => void {
     if (!active()) return;
     userStopped = false;
     remindedProtocol = false;
+    resentInstructions = false;
     if (passNext || (!pendingResults && (!state || state.tools.length === 0))) {
       // after a send of the extension's that did not go, the text is in the box as it was to go: the page sends it
       passNext = false;
-    remindedProtocol = false;
       page.expect(page.editorText());
       return;
     }
@@ -318,6 +323,9 @@ export function startBridge(page: Page): () => void {
         if (results) {
           along.push("results");
           parts.push(results);
+        }
+        if (cur && cur.enabled && cur.tools.length) {
+          parts.push(USER_MESSAGE_REMINDER);
         }
         if (parts.length) {
           page.insertAtStart(`${parts.join("\n\n")}\n\n`);
@@ -451,6 +459,17 @@ export function startBridge(page: Page): () => void {
       items.map((it) => it.problems),
     );
     if (!items.length) {
+      const replyText = f.text?.() ?? "";
+      if (!resentInstructions && isResendRequest(replyText)) {
+        await freshState();
+        const cur = state;
+        if (cur && cur.enabled && cur.tools.length) {
+          resentInstructions = true;
+          dbg("resend requested, resending instructions");
+          await deliver(buildResendInstructions(cur.tools, cur.notes, cur.behavior.maxResultChars));
+          return;
+        }
+      }
       const blocks = f.blocks?.() ?? [];
       if (!remindedProtocol && hasSuspectedCallJson(blocks)) {
         await freshState();
@@ -467,6 +486,7 @@ export function startBridge(page: Page): () => void {
       return;
     }
     remindedProtocol = false;
+    resentInstructions = false;
     const ctrl = new AbortController();
     run = ctrl;
     try {

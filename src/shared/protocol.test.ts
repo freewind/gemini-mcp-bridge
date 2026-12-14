@@ -4,11 +4,15 @@ import {
   argumentsText,
   buildInstructions,
   buildProtocolReminder,
+  buildResendInstructions,
   buildToolsUpdate,
   describeTool,
   formatResults,
   hasSuspectedCallJson,
+  isResendRequest,
   looksLikeCall,
+  RESEND_TRIGGER,
+  USER_MESSAGE_REMINDER,
   MARK,
   parseCalls,
   resultsEnd,
@@ -458,6 +462,24 @@ describe("suspected bare JSON call reminder", () => {
   it("includes both the short break-loop phrase and full instructions", () => {
     const msg = buildProtocolReminder([readFile]);
     assert.match(msg, /Not an MCP call\./);
+    assert.match(msg, /\[MCP Bridge · tool instructions/);
+    assert.match(msg, /read_file/);
+  });
+});
+
+describe("resend trigger reminder", () => {
+  it("matches only the exact resend trigger phrase with optional trailing punctuation", () => {
+    assert.equal(isResendRequest(RESEND_TRIGGER), true);
+    assert.equal(isResendRequest(`  ${RESEND_TRIGGER}。\n`), true);
+    assert.equal(isResendRequest(`${RESEND_TRIGGER}.`), true);
+    assert.equal(isResendRequest(`你可以${RESEND_TRIGGER}吗？`), false);
+    assert.equal(isResendRequest(""), false);
+    assert.match(USER_MESSAGE_REMINDER, new RegExp(RESEND_TRIGGER));
+  });
+
+  it("builds resend instructions telling the model to continue", () => {
+    const msg = buildResendInstructions([readFile]);
+    assert.match(msg, /工具说明已重发，请继续完成你刚才未完成的任务。/);
     assert.match(msg, /\[MCP Bridge · tool instructions/);
     assert.match(msg, /read_file/);
   });
