@@ -8,6 +8,7 @@ import { t } from "../shared/i18n.ts";
 import { argumentsText, type ParsedCall, type ParseProblem } from "../shared/protocol.ts";
 import { ROLES, type Role } from "./layout.ts";
 import type { Found, LearnView } from "./learn.ts";
+import { projectDisplayName, type ProjectTodoList } from "./todos.ts";
 import { ROLE_COLOR, roleName } from "./overlay.ts";
 
 /** The buttons of a new question stay disabled this long: a key pressed while typing does not answer it. */
@@ -272,11 +273,6 @@ export interface FlowView {
   actions?: { label: string; run: () => void }[];
 }
 
-/** A status message sent by the DisplayMessage tool, shown under the status line on the right. */
-export interface DisplayMessageItem {
-  type: string;
-  message: string;
-}
 
 /** The learning of the page as it goes, or what it learned. */
 export type LearnBox =
@@ -357,13 +353,25 @@ label { display: flex; gap: 8px; align-items: center; cursor: pointer; }
 .flow { width: max-content; max-width: min(320px, calc(100vw - 32px)); padding: 6px 10px;
   border-radius: 10px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.2); display: grid; gap: 6px; font-size: 12px; }
 .flow.warn { border-color: var(--warn); }
-.messages { width: 320px; max-width: calc(100vw - 32px); max-height: calc(100vh - 140px); overflow-y: auto; box-sizing: border-box;
+.todos { width: 320px; max-width: calc(100vw - 32px); max-height: calc(100vh - 140px); overflow-y: auto; box-sizing: border-box;
   padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); box-shadow: 0 1px 4px rgba(0,0,0,.2);
-  display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
-.msg { max-height: 150px; overflow-y: auto; flex: none; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
-  background: rgba(127,127,127,.08); display: flex; flex-direction: column; gap: 2px; }
-.msg-type { font-weight: 600; color: var(--accent); font-size: 11px; line-height: 1.3; }
-.msg-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.4; }
+  display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.todo-project { flex: none; border-radius: 8px; border: 1px solid var(--line); background: rgba(127,127,127,.06); overflow: hidden; }
+.todo-head { width: 100%; border: 0; border-radius: 0; background: transparent; padding: 6px 8px; text-align: left;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; color: var(--fg); }
+.todo-head:hover { background: rgba(127,127,127,.1); }
+.todo-title-wrap { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.todo-name { font-weight: 600; font-size: 12px; line-height: 1.3; display: flex; align-items: center; gap: 4px; }
+.todo-path { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo-count { flex: none; font-size: 11px; font-weight: 600; color: var(--muted); padding-top: 1px; }
+.todo-count.all-done { color: var(--ok); }
+.todo-list { margin: 0; padding: 0 8px 6px 8px; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.todo-item { display: grid; grid-template-columns: 14px 1fr; gap: 6px; align-items: start; line-height: 1.35; overflow-wrap: anywhere; }
+.todo-item.done { color: var(--muted); text-decoration: line-through; }
+.todo-item.in_progress { font-weight: 600; color: var(--fg); }
+.todo-item.pending { color: var(--muted); }
+.todo-mark { text-align: center; font-weight: 600; text-decoration: none; }
+.todo-mark.active { color: var(--accent); }
 .flow .line { display: flex; align-items: center; gap: 6px; }
 .spin { display: inline-block; width: 9px; height: 9px; border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
   animation: spin 0.8s linear infinite; flex: none; }
@@ -379,7 +387,7 @@ interface PillView {
   site: { learned: number | null } | null;
   learn: LearnBox | null;
   flow: FlowView | null;
-  messages?: DisplayMessageItem[];
+  todos?: ProjectTodoList[];
   /** Where the page's input box and send button are: the learning box moves away from them. */
   avoid?: () => DOMRect[];
 }
@@ -394,8 +402,8 @@ export class Pill {
   private readonly handlers: PillHandlers;
   /** The button was dragged: the click that ends the drag does not open the panel. */
   private dragged = false;
-  private msgCount = 0;
-  private msgScrollTop: number | null = null;
+  private todoScrollTop: number | null = null;
+  private collapsedProjects = new Set<string>();
 
   constructor(handlers: PillHandlers) {
     this.handlers = handlers;
@@ -469,9 +477,9 @@ export class Pill {
     if (!this.host.isConnected) document.documentElement.append(this.host);
     this.host.toggleAttribute("data-dark", dark);
     const { state, chatOn, notice, site, learn, flow } = view;
-    const messages = view.messages ?? [];
-    const prevMsgs = this.root.querySelector(".messages");
-    if (prevMsgs) this.msgScrollTop = prevMsgs.scrollTop;
+    const todos = view.todos ?? [];
+    const prevTodos = this.root.querySelector(".todos");
+    if (prevTodos) this.todoScrollTop = prevTodos.scrollTop;
     const live = state?.servers.filter((s) => s.status === "ok") ?? [];
     const failed = state?.servers.some((s) => s.status === "error") ?? false;
     let dot = "";
@@ -494,17 +502,11 @@ export class Pill {
     if (learn && !this.open) children.push(this.learnBox(learn));
     else if (notice && !this.open) children.push(this.noticeBox(notice));
     else if (this.open) children.push(this.panel(state, chatOn, site));
-    else if (flow || messages.length) children.push(this.flowStack(flow, messages));
+    else if (flow || todos.length) children.push(this.flowStack(flow, todos));
     this.root.replaceChildren(...children);
-    const nextMsgs = this.root.querySelector(".messages");
-    if (nextMsgs) {
-      if (messages.length > this.msgCount) nextMsgs.scrollTop = nextMsgs.scrollHeight;
-      else if (this.msgScrollTop !== null) nextMsgs.scrollTop = this.msgScrollTop;
-      this.msgCount = messages.length;
-    } else if (!messages.length) {
-      this.msgCount = 0;
-      this.msgScrollTop = null;
-    }
+    const nextTodos = this.root.querySelector(".todos");
+    if (nextTodos && this.todoScrollTop !== null) nextTodos.scrollTop = this.todoScrollTop;
+    else if (!todos.length) this.todoScrollTop = null;
     if (!this.open) this.dodge(view.avoid);
   }
 
@@ -548,17 +550,53 @@ export class Pill {
     return b;
   }
 
-  private flowStack(f: FlowView | null, messages: DisplayMessageItem[]): HTMLElement {
+  private flowStack(f: FlowView | null, todos: ProjectTodoList[]): HTMLElement {
     const stack = h("div", { class: "flow-stack" });
     if (f) stack.append(this.flowBox(f));
-    if (messages.length) stack.append(this.messagesBox(messages));
+    if (todos.length) stack.append(this.todosBox(todos));
     return stack;
   }
 
-  private messagesBox(messages: DisplayMessageItem[]): HTMLElement {
-    const box = h("div", { class: "messages", role: "log" });
-    for (const m of messages) {
-      box.append(h("div", { class: "msg" }, h("div", { class: "msg-type" }, visible(m.type)), h("div", { class: "msg-body" }, visible(m.message))));
+  private todosBox(todos: ProjectTodoList[]): HTMLElement {
+    const box = h("div", { class: "todos", role: "region", "aria-label": "Todo lists" });
+    const marks = { done: ["✓", "ok"], in_progress: ["●", "active"], pending: ["○", "muted"] } as const;
+    for (const group of todos) {
+      const doneCount = group.todos.filter((i) => i.status === "done").length;
+      const allDone = group.todos.length > 0 && doneCount === group.todos.length;
+      const collapsed = this.collapsedProjects.has(group.projectPath);
+      const head = h(
+        "button",
+        { class: "todo-head", title: group.projectPath },
+        h(
+          "div",
+          { class: "todo-title-wrap" },
+          h("div", { class: "todo-name" }, `${collapsed ? "▸" : "▾"} ${visible(projectDisplayName(group.projectPath))}`),
+          h("div", { class: "todo-path" }, visible(group.projectPath)),
+        ),
+        h("span", { class: `todo-count${allDone ? " all-done" : ""}` }, `${allDone ? "✓ " : ""}${doneCount}/${group.todos.length}`),
+      );
+      onTrustedClick(head, () => {
+        if (this.collapsedProjects.has(group.projectPath)) this.collapsedProjects.delete(group.projectPath);
+        else this.collapsedProjects.add(group.projectPath);
+        this.render(this.last);
+      });
+      const card = h("div", { class: "todo-project" }, head);
+      if (!collapsed) {
+        const list = h("ul", { class: "todo-list" });
+        for (const item of group.todos) {
+          const [mark, cls] = marks[item.status];
+          list.append(
+            h(
+              "li",
+              { class: `todo-item ${item.status}` },
+              h("span", { class: `todo-mark ${cls}` }, mark),
+              h("span", {}, visible(item.text)),
+            ),
+          );
+        }
+        card.append(list);
+      }
+      box.append(card);
     }
     return box;
   }

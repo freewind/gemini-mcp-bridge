@@ -25,9 +25,10 @@ import { checkLayout, Learner, outlineItems, withPicked, type RoleResult } from 
 import { Overlay } from "./overlay.ts";
 import { Picker } from "./picker.ts";
 import { callOverPort, notRun } from "./port.ts";
+import { loadTodos, parseUpdateTodoArgs, saveTodos, TODOS_KEY, upsertProjectTodo, type ProjectTodoList } from "./todos.ts";
 import { dbg, deepTarget, editableOf, inputAreaRects, isOurs, pageStructure, short, sleep, type Finished, type Page } from "./page.ts";
 import { measure, perfRunning, startPerf, stopPerf, timed } from "./perf.ts";
-import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type DisplayMessageItem, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
+import { installPageStyle, pageIsDark, Pill, removePageStyle, setTheme, type FlowView, type LearnBox, type Notice, type Row } from "./ui.ts";
 
 /** Where the exchange that went out last stands, for the status line. */
 type Flow =
@@ -86,7 +87,7 @@ export function startBridge(page: Page): () => void {
   let picking: { role: Role; current: string } | null = null;
   const overlay = new Overlay();
   let flow: Flow | null = null;
-  let messages: DisplayMessageItem[] = [];
+  let todos: ProjectTodoList[] = [];
   let lastFlowText = "";
   /** When the status line's "Copy page structure" last copied (it says so for a moment), and whether it could. */
   let copiedAt = 0;
@@ -410,9 +411,10 @@ export function startBridge(page: Page): () => void {
     lastAddress = page.address();
     const was = page.chatKey(from);
     if (page.sameConversation(from)) {
-      // a new chat got its address: its switch goes along
+      // a new chat got its address: its switch and any in-memory todo lists go along
       if (sessionStorage.getItem(`gmb-off:${was}`) === "1") sessionStorage.setItem(`gmb-off:${page.chatKey()}`, "1");
       sessionStorage.removeItem(`gmb-off:${was}`);
+      if (todos.length) void saveTodos(page.chatKey(), todos).catch(failed("Could not save todo lists for this conversation."));
       // a page may change the address first and draw the other conversation a moment later
       if (page.addressShared) navCheck = { from, until: Date.now() + NAV_RECHECK_MS };
     } else leaveConversation();
@@ -426,9 +428,10 @@ export function startBridge(page: Page): () => void {
     pendingResults = null;
     passNext = false;
     flow = null;
-    messages = [];
+    todos = [];
     page.otherConversation();
     sessionStorage.removeItem("gmb-off:new");
+    loadTodosForCurrentChat();
     render();
   }
 
@@ -551,15 +554,12 @@ export function startBridge(page: Page): () => void {
     // the error as the MCP server or the extension gave it, with what was sent (a cancelled call is no error)
     if (!r.ok && !signal.aborted) problem(`${call.tool} failed (${r.durationMs} ms): ${r.text}`, { arguments: call.arguments });
     row.set(r.ok ? "done" : "error", { output: r.text, durationMs: r.durationMs });
-    if (r.ok && (call.tool === "DisplayMessage" || call.tool.endsWith("__DisplayMessage"))) {
-      const args = call.arguments;
-      if (typeof args === "object" && args !== null && !Array.isArray(args)) {
-        const type = typeof args.Type === "string" ? args.Type.trim() : "";
-        const message = typeof args.Message === "string" ? args.Message.trim() : "";
-        if (type && message) {
-          messages.push({ type, message });
-          render();
-        }
+    if (r.ok && (call.tool === "UpdateTodoList" || call.tool.endsWith("__UpdateTodoList"))) {
+      const parsed = parseUpdateTodoArgs(call.arguments);
+      if (parsed) {
+        todos = upsertProjectTodo(todos, parsed.projectPath, parsed.todos);
+        void saveTodos(page.chatKey(), todos).catch(failed("Could not save todo lists."));
+        render();
       }
     }
     return { tool: call.tool, ok: r.ok, text: r.text };
@@ -794,7 +794,7 @@ export function startBridge(page: Page): () => void {
       site: page.kind === "generic" ? { learned: layout?.at ?? null } : null,
       learn: learnBox(),
       flow: flowNow,
-      messages,
+      todos,
       avoid: () => inputAreaRects(learner?.inputArea() ?? page.inputArea()),
     });
   }
@@ -808,6 +808,7 @@ export function startBridge(page: Page): () => void {
     if (area !== "local") return;
     // the service worker reconnects changed servers by itself: no need to list every server again
     if (changes.settings) void refreshState(false);
+    if (changes[TODOS_KEY]) loadTodosForCurrentChat();
     // learned in another tab of the site, or forgotten on the options page
     const l = page.kind === "generic" ? layoutChange(changes) : undefined;
     if (l !== undefined) {
@@ -854,7 +855,20 @@ export function startBridge(page: Page): () => void {
   chrome.storage.onChanged.addListener(onStorage);
   document.addEventListener("visibilitychange", onVisible);
   const timer = setInterval(timed("tick", tick), TICK_MS);
+  function loadTodosForCurrentChat(): void {
+    const key = page.chatKey();
+    if (key === "new") return;
+    void loadTodos(key)
+      .then((loaded) => {
+        if (stopped || page.chatKey() !== key) return;
+        todos = loaded;
+        render();
+      })
+      .catch(failed("Could not load saved todo lists."));
+  }
+
   void refreshState();
+  loadTodosForCurrentChat();
   if (page.kind === "generic")
     void loadLayout().then((l) => {
       setLayout(l);

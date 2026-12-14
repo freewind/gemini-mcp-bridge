@@ -14,7 +14,7 @@ describe("manifest", () => {
     assert.deepEqual(manifest.permissions, ["storage", "activeTab", "scripting"]);
   });
 
-  it("reaches only 127.0.0.1 and localhost", () => {
-    assert.deepEqual(manifest.host_permissions, ["http://127.0.0.1/*", "http://localhost/*"]);
+  it("reaches only 127.0.0.1, localhost, and gemini.google.com", () => {
+    assert.deepEqual(manifest.host_permissions, ["http://127.0.0.1/*", "http://localhost/*", "https://gemini.google.com/*"]);
   });
 });

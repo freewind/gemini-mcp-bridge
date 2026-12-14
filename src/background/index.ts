@@ -288,10 +288,28 @@ async function postPerf(c: Conn, lines: string[]): Promise<PerfServer> {
 // reloads on the same site; another site, or closing the tab, ends it.
 
 const ACTIVE_KEY = "activeTabs";
+const MANUAL_OFF_KEY = "manualOffTabs";
+const AUTO_ORIGIN = "https://gemini.google.com";
 
 /** Tabs with the bridge on, and the site (origin) it was turned on for. */
 async function activeTabs(): Promise<Record<string, string>> {
   return ((await chrome.storage.session.get(ACTIVE_KEY))[ACTIVE_KEY] as Record<string, string> | undefined) ?? {};
+}
+
+/** Tabs where the user explicitly turned off the bridge (do not auto-enable again in this tab). */
+async function manualOffTabs(): Promise<Record<string, true>> {
+  return ((await chrome.storage.session.get(MANUAL_OFF_KEY))[MANUAL_OFF_KEY] as Record<string, true> | undefined) ?? {};
+}
+
+async function setManualOff(tabId: number, off: boolean): Promise<void> {
+  const tabs = await manualOffTabs();
+  if (off) tabs[tabId] = true;
+  else delete tabs[tabId];
+  await chrome.storage.session.set({ [MANUAL_OFF_KEY]: tabs });
+}
+
+function isAutoOriginUrl(url?: string): boolean {
+  return url === AUTO_ORIGIN || (typeof url === "string" && url.startsWith(`${AUTO_ORIGIN}/`));
 }
 
 async function mark(tabId: number, origin: string | null): Promise<void> {
@@ -323,6 +341,7 @@ async function inject(tabId: number, origin?: string): Promise<string | null> {
 }
 
 async function turnOff(tabId: number): Promise<void> {
+  await setManualOff(tabId, true);
   await chrome.tabs.sendMessage(tabId, { type: "deactivate" }).catch(() => undefined);
   await mark(tabId, null);
 }
@@ -333,8 +352,32 @@ async function toggleTab(tabId: number): Promise<boolean> {
     await turnOff(tabId);
     return false;
   }
+  await setManualOff(tabId, false);
   await mark(tabId, await inject(tabId));
   return true;
+}
+
+async function maybeAutoEnable(tabId: number, url?: string): Promise<void> {
+  if (!isAutoOriginUrl(url)) return;
+  const settings = await loadSettings();
+  if (!settings.enabled) return;
+  if ((await manualOffTabs())[tabId]) return;
+  if (await running(tabId)) {
+    await mark(tabId, AUTO_ORIGIN);
+    return;
+  }
+  try {
+    await mark(tabId, await inject(tabId, AUTO_ORIGIN));
+  } catch (e) {
+    problem(`Could not auto-start the bridge on ${AUTO_ORIGIN}.`, e);
+  }
+}
+
+async function autoEnableOpenGeminiTabs(): Promise<void> {
+  const tabs = await chrome.tabs.query({ url: `${AUTO_ORIGIN}/*` });
+  for (const tab of tabs) {
+    if (tab.id !== undefined) await maybeAutoEnable(tab.id, tab.url);
+  }
 }
 
 // the tests turn tabs on this way (they cannot click the toolbar)
@@ -344,12 +387,23 @@ chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) void toggleTab(tab.id).catch(failed(`Could not turn the bridge on or off in the tab ${tab.url ?? tab.id}.`));
 });
 
-// a page that loaded anew has lost the script: on the same site it goes in again
-chrome.tabs.onUpdated.addListener((tabId, info) => {
+chrome.runtime.onInstalled.addListener(() => {
+  void autoEnableOpenGeminiTabs().catch(failed("Could not auto-start the bridge on open Gemini tabs."));
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  void autoEnableOpenGeminiTabs().catch(failed("Could not auto-start the bridge on open Gemini tabs."));
+});
+
+// a page that loaded anew has lost the script: on the same site it goes in again; gemini.google.com auto-enables
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status !== "complete") return;
   void (async () => {
     const origin = (await activeTabs())[tabId];
-    if (!origin) return;
+    if (!origin) {
+      await maybeAutoEnable(tabId, tab.url);
+      return;
+    }
     if (await running(tabId)) {
       // the page changed its address only (a chat app does that): the script is still there
       await chrome.action.setBadgeText({ tabId, text: "ON" }).catch(() => undefined);
@@ -369,6 +423,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     delete tabs[tabId];
     return chrome.storage.session.set({ [ACTIVE_KEY]: tabs });
   }).catch(failed("Could not forget a closed tab."));
+  void setManualOff(tabId, false).catch(failed("Could not clear manual-off state for a closed tab."));
 });
 
 chrome.runtime.onMessage.addListener((msg: Request, sender, sendResponse) => {
